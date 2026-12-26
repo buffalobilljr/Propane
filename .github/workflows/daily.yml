@@ -1,0 +1,138 @@
+name: Daily propane reading
+on:
+  schedule:
+    - cron: "7 12 * * *"
+      timezone: "America/Los_Angeles"
+  workflow_dispatch:
+    inputs:
+      test_alert:
+        description: Send a test alert email
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  issues: write
+concurrency: propane
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install browser
+        run: |
+          python3 -m venv venv
+          venv/bin/pip install playwright
+          venv/bin/playwright install --with-deps chromium
+
+      - name: Sign in and read tank level
+        env:
+          FG_USER: ${{ secrets.FG_USER }}
+          FG_PASS: ${{ secrets.FG_PASS }}
+        run: |
+          cat > check.py <<'EOF'
+          import os, re, sys
+          from playwright.sync_api import sync_playwright
+
+          # These logs are public: never print page text, addresses or error details.
+          step = "starting"
+          try:
+              user, password = os.environ["FG_USER"], os.environ["FG_PASS"]
+              if not user or not password:
+                  step = "reading the two secrets (one is missing)"
+                  raise ValueError
+              with sync_playwright() as p:
+                  page = p.chromium.launch().new_page()
+                  step = "opening the website"
+                  page.goto("https://myferrellgas.com/", timeout=60000)
+
+                  step = "finding the sign-in box"
+                  box = ("input:visible:not([type=password]):not([type=hidden])"
+                         ":not([type=checkbox]):not([type=radio])"
+                         ":not([type=submit]):not([type=button]):not([type=search])")
+                  page.wait_for_timeout(15000)
+                  if not page.locator(box).count():
+                      link = page.get_by_text(re.compile(
+                          r"^\s*(sign|log)\s?[- ]?(in|on)\s*$", re.I))
+                      if link.count():
+                          link.first.click()
+                          page.wait_for_timeout(15000)
+                  if not page.locator(box).count():
+                      # Nothing has been typed yet, so this is only the public page.
+                      print("Title:", page.title())
+                      print("Frames:", len(page.frames))
+                      print("Text:", " ".join(page.inner_text("body").split())[:600])
+                      raise ValueError
+                  name_box = page.locator(box).first
+                  name_box.fill(user)
+                  pw_box = page.locator("input[type=password]:visible").first
+                  if not pw_box.is_visible():
+                      name_box.press("Enter")
+                  pw_box.wait_for(timeout=30000)
+
+                  step = "signing in"
+                  pw_box.fill(password)
+                  pw_box.press("Enter")
+
+                  step = "finding the tank section after sign-in"
+                  page.get_by_text("Estimated % Full").first.wait_for(timeout=90000)
+
+                  step = "reading the percentage"
+                  level = page.get_by_text(re.compile(r"^\s*\d{1,3}\s*%\s*$"))
+                  level.first.wait_for(timeout=30000)
+                  if level.count() != 1:
+                      raise ValueError
+                  value = int(level.inner_text().strip().rstrip("% "))
+                  open("level.txt", "w").write(str(value))
+                  print("SUCCESS. Tank level:", value)
+          except Exception:
+              print("FAILED while", step)
+              sys.exit(1)
+          EOF
+          venv/bin/python check.py
+
+      - name: Save reading and send alerts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          TEST: ${{ inputs.test_alert }}
+        run: |
+          cat > save.py <<'EOF'
+          import csv, datetime, os, subprocess, zoneinfo
+
+          level = int(open("level.txt").read())
+          zone = zoneinfo.ZoneInfo("America/Los_Angeles")
+          today = datetime.datetime.now(zone).date().isoformat()
+          rows = []
+          if os.path.exists("data.csv"):
+              rows = [r for r in csv.reader(open("data.csv")) if r and r[0] != "date"]
+          previous = int(rows[-1][1]) if rows else 101
+          rows = [r for r in rows if r[0] != today] + [[today, str(level)]]
+
+          def alert(title):
+              body = f"@{os.environ['OWNER']} {title} (reading taken {today})."
+              subprocess.run(["gh", "issue", "create", "--title", title,
+                              "--body", body], check=True)
+
+          if os.environ.get("TEST") == "true":
+              alert(f"Test alert: tank is at {level}%")
+          crossed = [t for t in (10, 15) if level <= t < previous]
+          if crossed:
+              alert(f"Propane is at {level}% (alert level {crossed[0]}%)")
+          last = [r[1] for r in rows[-11:]]
+          if len(last) >= 10 and len(set(last[-10:])) == 1 and (
+                  len(last) == 10 or last[0] != last[-1]):
+              alert(f"Propane has read {level}% for 10 readings; check the monitor")
+
+          with open("data.csv", "w", newline="") as f:
+              csv.writer(f, lineterminator="\n").writerows([["date", "level"]] + rows)
+          EOF
+          python3 save.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data.csv
+          git diff --cached --quiet || git commit -m "Daily reading"
+          git pull --rebase
+          git push
