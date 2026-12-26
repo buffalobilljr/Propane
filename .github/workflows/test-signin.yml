@@ -1,0 +1,64 @@
+name: Test sign-in
+on: workflow_dispatch
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install browser
+        run: |
+          python3 -m venv venv
+          venv/bin/pip install playwright
+          venv/bin/playwright install --with-deps chromium
+
+      - name: Sign in and read tank level
+        env:
+          FG_USER: ${{ secrets.FG_USER }}
+          FG_PASS: ${{ secrets.FG_PASS }}
+        run: |
+          cat > check.py <<'EOF'
+          import os, re, sys
+          from playwright.sync_api import sync_playwright
+
+          # These logs are public: never print page text, addresses or error details.
+          step = "starting"
+          try:
+              user, password = os.environ["FG_USER"], os.environ["FG_PASS"]
+              if not user or not password:
+                  step = "reading the two secrets (one is missing)"
+                  raise ValueError
+              with sync_playwright() as p:
+                  page = p.chromium.launch().new_page()
+                  step = "opening the website"
+                  page.goto("https://myferrellgas.com/", timeout=60000)
+
+                  step = "finding the sign-in box"
+                  name_box = page.locator(
+                      "input[type=email]:visible, input[type=text]:visible").first
+                  name_box.wait_for(timeout=60000)
+                  name_box.fill(user)
+                  pw_box = page.locator("input[type=password]:visible").first
+                  if not pw_box.is_visible():
+                      name_box.press("Enter")
+                  pw_box.wait_for(timeout=30000)
+
+                  step = "signing in"
+                  pw_box.fill(password)
+                  pw_box.press("Enter")
+
+                  step = "finding the tank section after sign-in"
+                  page.get_by_text("Estimated % Full").first.wait_for(timeout=90000)
+
+                  step = "reading the percentage"
+                  level = page.get_by_text(re.compile(r"^\s*\d{1,3}\s*%\s*$"))
+                  level.first.wait_for(timeout=30000)
+                  if level.count() != 1:
+                      raise ValueError
+                  print("SUCCESS. Tank level:", level.inner_text().strip())
+          except Exception:
+              print("FAILED while", step)
+              sys.exit(1)
+          EOF
+          venv/bin/python check.py
