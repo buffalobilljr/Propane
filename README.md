@@ -1,2 +1,2 @@
 # Propane
-Logan tank reading
+Tank reading
