@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Propane level</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px system-ui,sans-serif;margin:16px;max-width:700px}
+h1{font-size:20px;margin:0}
+#now{font-size:40px;font-weight:700;margin:4px 0}
+button{font:inherit;padding:8px 12px;margin-right:4px}
+button[aria-pressed=true]{background:#1769aa;color:#fff;border:1px solid #1769aa;border-radius:6px}
+svg{width:100%;height:auto;margin-top:12px;touch-action:pan-y}
+text{font-size:12px;fill:currentColor}
+</style>
+</head>
+<body>
+<h1>Propane level</h1>
+<div id="now">…</div>
+<div id="when"></div>
+<p id="buttons"></p>
+<svg id="chart" viewBox="0 0 360 260"></svg>
+<script>
+const URL_ = "https://raw.githubusercontent.com/buffalobilljr/Propane/main/data.csv";
+const $ = id => document.getElementById(id);
+const ranges = {"6 months":6, "1 year":12, "2 years":24, "5 years":60};
+const DAY = 864e5;
+const nice = t => new Date(t).toLocaleDateString("en-US",{timeZone:"UTC",month:"short",day:"numeric",year:"numeric"});
+let data = [];
+
+function draw(months) {
+  for (const b of $("buttons").children) b.setAttribute("aria-pressed", ranges[b.textContent] === months);
+  const end = data[data.length-1].t;
+  const s = new Date(end); s.setUTCMonth(s.getUTCMonth() - months);
+  const start = s.getTime();
+  const x = t => 30 + 320 * (t - start) / (end - start);
+  const y = v => 230 - 2.2 * v;
+  const pts = data.filter(d => d.t >= start);
+  let out = "";
+  for (const v of [0,25,50,75,100])
+    out += `<line x1="30" x2="350" y1="${y(v)}" y2="${y(v)}" stroke="gray" opacity=".3"/><text x="0" y="${y(v)+4}">${v}%</text>`;
+  for (const [v,c] of [[15,"#d88a00"],[10,"#d33"]])
+    out += `<line x1="30" x2="350" y1="${y(v)}" y2="${y(v)}" stroke="${c}" stroke-dasharray="4 3"/>`;
+  // Break the line where days are missing
+  let path = "", last = 0;
+  for (const d of pts) { path += (d.t - last > 3*DAY ? "M" : "L") + x(d.t) + " " + y(d.v); last = d.t; }
+  out += `<path d="${path}" fill="none" stroke="#2a8fd4" stroke-width="2"/>`;
+  if (pts.length < 40) for (const d of pts) out += `<circle cx="${x(d.t)}" cy="${y(d.v)}" r="3" fill="#2a8fd4"/>`;
+  out += `<text x="30" y="250">${nice(start)}</text><text x="350" y="250" text-anchor="end">${nice(end)}</text>`;
+  $("chart").innerHTML = out;
+  $("chart").onpointerdown = e => {
+    const box = $("chart").getBoundingClientRect();
+    const px = (e.clientX - box.left) * 360 / box.width;
+    const d = pts.reduce((a,b) => Math.abs(x(b.t)-px) < Math.abs(x(a.t)-px) ? b : a);
+    show(d);
+  };
+}
+function show(d) { $("now").textContent = d.v + "%"; $("when").textContent = nice(d.t); }
+
+fetch(URL_ + "?t=" + Date.now()).then(r => { if (!r.ok) throw 0; return r.text(); }).then(text => {
+  data = text.trim().split("\n").slice(1).map(l => { const [a,b] = l.split(","); return {t:Date.parse(a), v:+b}; });
+  for (const [name,m] of Object.entries(ranges)) {
+    const b = document.createElement("button");
+    b.textContent = name; b.onclick = () => draw(m); $("buttons").append(b);
+  }
+  show(data[data.length-1]);
+  draw(6);
+}).catch(() => { $("now").textContent = "No readings yet"; });
+</script>
+</body>
+</html>
