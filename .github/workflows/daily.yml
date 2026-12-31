@@ -1,7 +1,7 @@
 name: Daily propane reading
 on:
   schedule:
-    - cron: "7 12 * * *"
+    - cron: "7 1 * * *"
       timezone: "America/Los_Angeles"
   workflow_dispatch:
     inputs:
